@@ -11,7 +11,7 @@ import {
   prefetchPackages,
   usePackagesQuery,
 } from '~/data/packages/packages-query'
-import { prefetchProfile, useProfileQuery } from '~/data/profiles/profile-query'
+import { getProfile, useProfileQuery } from '~/data/profiles/profile-query'
 import { getAllProfiles } from '~/data/static-path-queries'
 import { NotFoundError } from '~/data/utils'
 import { useUser } from '~/lib/auth'
@@ -32,7 +32,7 @@ const AccountPage: NextPageWithLayout = () => {
     userId: user?.id,
   })
 
-  const isUser = user?.id === profile?.id
+  const isUser = !!user && user.id === profile?.id
   const isMember =
     organizations?.find((org) => org.handle === handle) !== undefined
 
@@ -111,7 +111,11 @@ export const getStaticProps: GetStaticProps = async ({ params }) => {
 
     try {
       await Promise.all([
-        prefetchProfile(queryClient, { handle }),
+        // Unlike prefetchQuery, fetchQuery propagates errors to the 404 handler.
+        queryClient.fetchQuery({
+          queryKey: ['profile', handle],
+          queryFn: ({ signal }) => getProfile({ handle }, signal),
+        }),
         prefetchPackages(queryClient, { handle }),
       ])
     } catch (error) {
