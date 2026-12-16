@@ -3,6 +3,7 @@ import { dehydrate, QueryClient } from '@tanstack/react-query'
 import { GetStaticPaths, GetStaticProps } from 'next'
 import Head from 'next/head'
 import Layout from '~/components/layouts/Layout'
+import PackageVersionSql from '~/components/package-version-sql'
 import CopyButton from '~/components/ui/copy-button'
 import Link from '~/components/ui/link'
 import Markdown from '~/components/ui/markdown'
@@ -120,6 +121,7 @@ const PackagePage: NextPageWithLayout = () => {
                           <h2 className="dark:text-white">
                             {pkgVersion.version}
                           </h2>
+                          <PackageVersionSql id={pkgVersion.id} />
                         </div>
                       ))}
                     </div>
