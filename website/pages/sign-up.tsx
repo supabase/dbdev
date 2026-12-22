@@ -15,7 +15,14 @@ import { SignUpSchema } from '~/lib/validations'
 const SignUpPage: NextPageWithLayout = () => {
   const router = useRouter()
   const { mutateAsync: signUp } = useSignUpMutation({
-    onSuccess() {
+    onSuccess({ session }) {
+      // A session means the user is already logged in: no email confirmation needed
+      if (session) {
+        toast.success('You have signed up successfully!')
+        router.replace('/')
+        return
+      }
+
       toast.success(
         'You have signed up successfully! Please check your email to confirm your account.'
       )
