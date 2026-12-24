@@ -252,70 +252,211 @@ impl ControlFileRef {
     // comments). Alternatively, the extension's comment can be set by writing a COMMENT command
     // in the script file.
     fn comment(&self) -> anyhow::Result<Option<String>> {
-        for line in self.contents.lines() {
-            if line.starts_with("comment") {
-                return Ok(Some(self.read_control_line_value(line)?));
-            }
-        }
-        Ok(None)
+        self.control_value("comment")
     }
 
     // A list of names of extensions that this extension depends on, for example requires = 'foo,
     // bar'. Those extensions must be installed before this one can be installed.
     fn requires(&self) -> anyhow::Result<Vec<String>> {
-        for line in self.contents.lines() {
-            if line.starts_with("requires") {
-                let value = self.read_control_line_value(line)?;
-                let required_packages: Vec<String> =
-                    value.split(',').map(|x| x.trim().to_string()).collect();
-                return Ok(required_packages);
-            }
-        }
-        Ok(vec![])
+        Ok(self
+            .control_value("requires")?
+            .map(|value| value.split(',').map(|x| x.trim().to_string()).collect())
+            .unwrap_or_default())
     }
 
     // The schema the extension wants to be installed in, if any
     fn schema(&self) -> anyhow::Result<Option<String>> {
-        for line in self.contents.lines() {
-            if line.starts_with("schema") {
-                let value = self.read_control_line_value(line)?;
-                return Ok(Some(value.trim().to_string()));
+        Ok(self
+            .control_value("schema")?
+            .map(|value| value.trim().to_string()))
+    }
+
+    fn relocatable(&self) -> anyhow::Result<bool> {
+        Ok(self
+            .control_value("relocatable")?
+            .map(|value| value.parse())
+            .transpose()?
+            .unwrap_or(false))
+    }
+
+    fn default_version(&self) -> anyhow::Result<String> {
+        self.control_value("default_version")?
+            .context("`default_version` in control file is required")
+    }
+
+    fn control_value(&self, key: &str) -> anyhow::Result<Option<String>> {
+        for line in self.contents.lines().map(str::trim_start) {
+            let (name, rest) = line.split_at(
+                line.find(|c: char| c == '=' || c.is_whitespace())
+                    .unwrap_or(line.len()),
+            );
+            if name != key {
+                continue;
             }
+            let rest = rest.trim_start();
+            let value = rest.strip_prefix('=').unwrap_or(rest).trim_start();
+            if let Some(quoted) = value.strip_prefix('\'') {
+                return Self::quoted_value(quoted).map(Some);
+            }
+            let value = value.split('#').next().unwrap_or_default().trim_end();
+            anyhow::ensure!(
+                Self::valid_unquoted(value),
+                "invalid value for {key} in control file"
+            );
+            return Ok(Some(value.to_string()));
         }
         Ok(None)
     }
 
-    fn relocatable(&self) -> anyhow::Result<bool> {
-        for line in self.contents.lines() {
-            if line.starts_with("relocatable") {
-                let value: bool = self.read_control_line_value(line)?.parse()?;
-                return Ok(value);
-            }
-        }
-        Ok(false)
+    // A comment starts only after the closing quote. A doubled quote
+    // represents a literal apostrophe in a PostgreSQL control file.
+    // PostgreSQL's guc-file.l accepts a single identifier, unquoted string,
+    // integer or real. A qualified identifier (a.b) is only valid as a key.
+    fn valid_unquoted(value: &str) -> bool {
+        static TOKENS: std::sync::LazyLock<regex::RegexSet> = std::sync::LazyLock::new(|| {
+            let start = r"[A-Za-z_\x80-\u{10FFFF}]";
+            let id = format!(r"{start}[A-Za-z_0-9\x80-\u{{10FFFF}}]*");
+            regex::RegexSet::new([
+                format!(r"^{id}\.{id}$"),
+                format!(r"^{start}[A-Za-z_0-9\x80-\u{{10FFFF}}:/.-]*$"),
+                r"^[+-]?(?:[0-9]+|0x[0-9a-fA-F]+)[a-zA-Z]*$".to_owned(),
+                r"^[+-]?[0-9]*\.[0-9]*(?:[Ee][+-]?[0-9]+)?$".to_owned(),
+            ])
+            .expect("valid GUC token patterns")
+        });
+        let matches = TOKENS.matches(value);
+        matches.matched_any() && !matches.matched(0)
     }
 
-    fn default_version(&self) -> anyhow::Result<String> {
-        for line in self.contents.lines() {
-            if line.starts_with("default_version") {
-                return self.read_control_line_value(line);
+    fn quoted_value(input: &str) -> anyhow::Result<String> {
+        // Octal escapes represent bytes. Reject invalid UTF-8 and NUL rather
+        // than publishing corrupted or silently truncated extension metadata.
+        let mut value = Vec::new();
+        let mut bytes = input.as_bytes().iter().copied().peekable();
+        while let Some(byte) = bytes.next() {
+            match byte {
+                b'\'' if bytes.next_if_eq(&b'\'').is_some() => value.push(b'\''),
+                b'\'' => {
+                    let tail = bytes.find(|c| !c.is_ascii_whitespace());
+                    anyhow::ensure!(
+                        matches!(tail, None | Some(b'#')),
+                        "unexpected text after quoted value"
+                    );
+                    anyhow::ensure!(!value.contains(&0), "NUL in control file value");
+                    return String::from_utf8(value).context("invalid UTF-8 in control file value");
+                }
+                b'\\' => {
+                    let escaped = bytes.next().context("incomplete escape in control file")?;
+                    value.push(match escaped {
+                        b'b' => 8,
+                        b'f' => 12,
+                        b'n' => b'\n',
+                        b'r' => b'\r',
+                        b't' => b'\t',
+                        b'0'..=b'7' => {
+                            let mut octet = escaped - b'0';
+                            for _ in 0..2 {
+                                let Some(digit) = bytes.next_if(|d| matches!(d, b'0'..=b'7'))
+                                else {
+                                    break;
+                                };
+                                octet = (octet << 3) | (digit - b'0');
+                            }
+                            octet
+                        }
+                        other => other,
+                    });
+                }
+                _ => value.push(byte),
             }
         }
-        Err(anyhow::anyhow!(
-            "`default_version` in control file is required"
-        ))
+        anyhow::bail!("unterminated quote in control file")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn control(contents: &str) -> ControlFileRef {
+        ControlFileRef {
+            filename: "example.control".into(),
+            contents: contents.into(),
+        }
     }
 
-    fn read_control_line_value(&self, line: &str) -> anyhow::Result<String> {
-        let parts: Vec<&str> = line.split('=').collect();
-        match &parts[..] {
-            [_, value] => {
-                let mut base_value = value.trim();
-                base_value = base_value.strip_prefix('\'').unwrap_or(base_value);
-                base_value = base_value.strip_suffix('\'').unwrap_or(base_value);
-                Ok(base_value.to_string())
-            }
-            _ => Err(anyhow::anyhow!("invalid line in control file")),
+    #[test]
+    fn preserves_equals_signs_inside_quoted_comments() {
+        let file = control("comment = 'Compare a=b and b=c'");
+        assert_eq!(
+            file.comment().unwrap().as_deref(),
+            Some("Compare a=b and b=c")
+        );
+    }
+
+    #[test]
+    fn matches_exact_keys_with_leading_whitespace() {
+        let file = control(
+            "default_version_old = '0.1'\n  default_version='1.0'\n\tcomment = 'Example'\n  requires = 'a, b'\n  schema = 'public'\n  relocatable = false",
+        );
+        let metadata = Metadata::from_control_file_ref(&file).unwrap();
+        assert_eq!(metadata.default_version, "1.0");
+        assert_eq!(metadata.comment.as_deref(), Some("Example"));
+        assert_eq!(metadata.requires, ["a", "b"]);
+        assert_eq!(metadata.schema.as_deref(), Some("public"));
+        assert!(!metadata.relocatable);
+    }
+
+    #[test]
+    fn ignores_comments_only_outside_quoted_values() {
+        let file =
+            control("comment = 'It''s #1 = ok' # trailing 'quote'\nrelocatable = true # yes");
+        assert_eq!(file.comment().unwrap().as_deref(), Some("It's #1 = ok"));
+        assert!(file.relocatable().unwrap());
+        assert_eq!(
+            control(r"comment = 'it\'s'").comment().unwrap().as_deref(),
+            Some("it's")
+        );
+    }
+
+    #[test]
+    fn distinguishes_empty_quoted_values_from_missing_values() {
+        let file = control("comment = '' # blank");
+        assert_eq!(file.comment().unwrap().as_deref(), Some(""));
+        assert!(file.requires().unwrap().is_empty());
+        assert!(!file.relocatable().unwrap());
+        assert!(file.default_version().is_err());
+    }
+
+    #[test]
+    fn decodes_quoted_escapes_as_bytes() {
+        let file = control(r"comment = '世界\n\141\q\\file\303\251'");
+        assert_eq!(file.comment().unwrap().as_deref(), Some("世界\naq\\fileé"));
+        let escapes = control(r"comment = '\b\f\r\t\v'");
+        assert_eq!(escapes.comment().unwrap().as_deref(), Some("\x08\x0c\r\tv"));
+        assert!(control(r"comment = '\377'").comment().is_err());
+        assert!(control(r"comment = '\400'").comment().is_err());
+        assert!(control(r"comment = '\000'").comment().is_err());
+    }
+
+    #[test]
+    fn accepts_optional_equals_and_single_unquoted_tokens() {
+        let file = control("comment 'two words'\nrelocatable true\ndefault_version 2.4");
+        assert_eq!(file.comment().unwrap().as_deref(), Some("two words"));
+        assert!(file.relocatable().unwrap());
+        assert_eq!(file.default_version().unwrap(), "2.4");
+        for invalid in ["two words", "1.2.3", "abc.def", "a,b"] {
+            assert!(control(&format!("comment = {invalid}")).comment().is_err());
         }
+    }
+
+    #[test]
+    fn rejects_malformed_assignments() {
+        assert!(control("comment = # missing").comment().is_err());
+        assert!(control("comment wrong = 'value'").comment().is_err());
+        assert!(control("comment = 'open").comment().is_err());
+        assert!(control("comment = 'closed' extra").comment().is_err());
+
+        assert!(control("comment = bad = value").comment().is_err());
     }
 }
