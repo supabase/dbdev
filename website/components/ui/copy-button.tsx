@@ -2,7 +2,7 @@
 
 import { CheckIcon, ClipboardDocumentIcon } from '@heroicons/react/24/outline'
 import { cva, VariantProps } from 'class-variance-authority'
-import { HTMLAttributes, useEffect, useState } from 'react'
+import { HTMLAttributes, useEffect, useRef, useState } from 'react'
 import { cn } from '~/lib/utils'
 import { Button } from './button'
 
@@ -17,23 +17,15 @@ const CopyButton = ({
   variant = 'light',
   ...props
 }: CopyButtonProps) => {
-  const [hasCopied, setHasCopied] = useState(false)
+  const latestCopy = useRef(0)
+  const [confirmedCopy, setConfirmedCopy] = useState<number | null>(null)
   const [copyFailed, setCopyFailed] = useState(false)
 
   useEffect(() => {
-    let mounted = true
-
-    const id = setTimeout(() => {
-      if (mounted) {
-        setHasCopied(false)
-      }
-    }, 2000)
-
-    return () => {
-      mounted = false
-      clearTimeout(id)
-    }
-  }, [hasCopied])
+    if (confirmedCopy === null) return
+    const id = setTimeout(() => setConfirmedCopy(null), 2000)
+    return () => clearTimeout(id)
+  }, [confirmedCopy])
 
   return (
     <>
@@ -46,19 +38,22 @@ const CopyButton = ({
           className
         )}
         onClick={async () => {
+          const attempt = ++latestCopy.current
           setCopyFailed(false)
           try {
             await navigator.clipboard.writeText(getValue())
-            setHasCopied(true)
+            if (attempt !== latestCopy.current) return
+            setConfirmedCopy(attempt)
           } catch {
-            setHasCopied(false)
+            if (attempt !== latestCopy.current) return
+            setConfirmedCopy(null)
             setCopyFailed(true)
           }
         }}
         {...props}
       >
         <span className="sr-only">Copy</span>
-        {hasCopied ? (
+        {confirmedCopy !== null ? (
           <CheckIcon className="h-4 w-4" />
         ) : (
           <ClipboardDocumentIcon className="h-4 w-4" />
