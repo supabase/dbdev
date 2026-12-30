@@ -30,11 +30,11 @@ pub async fn publish(
             valid_versions.into_iter().collect::<Vec<&str>>().join(", ")
         ));
     }
-    client.publish_package(&jwt, &request).await?;
-
     if payload.install_files.is_empty() {
         return Err(anyhow::anyhow!("No valid script file (.sql) found."));
     }
+
+    client.publish_package(&jwt, &request).await?;
 
     let mut num_published = 0;
 
