@@ -147,7 +147,7 @@ pub async fn add(
         migration_content.push('\n');
     }
 
-    migration_content.push_str("------------------------------------");
+    migration_content.push_str("------------------------------------\n");
 
     // Add prerequisites first
     if !&payload.metadata.requires.is_empty() {
