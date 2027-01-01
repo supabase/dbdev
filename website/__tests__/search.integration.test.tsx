@@ -73,11 +73,13 @@ describe('Search Integration', () => {
   })
 
   it('renders search package row with correct link and info', () => {
+    // The component displays the viewer's local time. Supply the equivalent UTC instant.
+    const createdAt = new Date(2024, 5, 15, 10, 30).toISOString()
     render(
       <SearchPackageRow
         handle="supabase"
         partialName="pg_graphql"
-        createdAt="2024-06-15T10:30:00Z"
+        createdAt={createdAt}
       />
     )
 
